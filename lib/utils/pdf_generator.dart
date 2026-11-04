@@ -234,11 +234,11 @@ class PdfGenerator {
                 'CASH BILL',
                 style: pw.TextStyle(
                   fontSize: headSize,
-                  0: const pw.FlexColumnWidth(0.8),
-                  1: const pw.FlexColumnWidth(2.5),
-                  2: const pw.FlexColumnWidth(1.35),
-                  3: const pw.FlexColumnWidth(1.05),
-                  4: const pw.FlexColumnWidth(1.15),
+                  color: _inkBlue,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+              pw.Spacer(),
               pw.Text(
                 'Ph: +91 9865605061',
                 style: pw.TextStyle(fontSize: textSize, color: _inkBlue),
@@ -246,8 +246,8 @@ class PdfGenerator {
             ],
           ),
           pw.SizedBox(height: compact ? 2 : 3),
-                      _headCell('Rate', headSize),
-                      _headCell('Amount', headSize),
+          pw.Container(
+            decoration: pw.BoxDecoration(
               border: pw.Border.all(color: _inkBlue, width: 0.8),
             ),
             padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 1),
@@ -261,8 +261,8 @@ class PdfGenerator {
               textAlign: pw.TextAlign.center,
             ),
           ),
-                        _bodyCell(row['rate']!, fontSize, rowHeight, pw.TextAlign.right),
-                        _bodyCell(row['amount']!, fontSize, rowHeight, pw.TextAlign.right),
+          pw.SizedBox(height: compact ? 1.5 : 2),
+          pw.Text(
             '10, Kamarajar Bus Stand, North-West Municipal Complex, Dindigul.',
             style: pw.TextStyle(fontSize: textSize - 0.2, color: _inkBlue),
             textAlign: pw.TextAlign.center,
@@ -327,10 +327,10 @@ class PdfGenerator {
       border: pw.TableBorder.all(color: _inkBlue, width: 0.8),
       columnWidths: {
         0: const pw.FlexColumnWidth(0.8),
-        1: const pw.FlexColumnWidth(2.7),
-        2: const pw.FlexColumnWidth(1.4),
-        3: const pw.FlexColumnWidth(0.9),
-        4: const pw.FlexColumnWidth(0.55),
+        1: const pw.FlexColumnWidth(2.5),
+        2: const pw.FlexColumnWidth(1.35),
+        3: const pw.FlexColumnWidth(1.05),
+        4: const pw.FlexColumnWidth(1.15),
       },
       children: [
         pw.TableRow(
@@ -338,8 +338,8 @@ class PdfGenerator {
             _headCell('Qty', headSize),
             _headCell('Particulars', headSize),
             _headCell('B.N. ED', headSize),
-            _headCell('Rs.', headSize),
-            _headCell('Line Total', headSize),
+            _headCell('Rate', headSize),
+            _headCell('Amount', headSize),
           ],
         ),
         ...rows.map(
