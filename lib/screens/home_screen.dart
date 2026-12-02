@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../db/database_helper.dart';
-import '../models/master_data.dart';
-import 'daily_summary_screen.dart';
-import 'medicine_inventory_screen.dart';
+import '../models/store_info.dart';
+import 'bill_booklet_screen.dart';
 import 'new_bill_screen.dart';
-import 'past_bills_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -16,187 +14,77 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  int _todayBillCount = 0;
-  int _todayRevenuePaise = 0;
-  int _lowStockCount = 0;
-  List<MedicineMaster> _lowStockMedicines = [];
-  bool _loading = true;
+  StoreInfo _storeInfo = const StoreInfo();
 
   @override
   void initState() {
     super.initState();
-    _loadDashboard();
+    _loadStoreInfo();
   }
 
-  Future<void> _loadDashboard() async {
-    final stats = await DatabaseHelper.instance.getDailyStats(DateTime.now());
-    final medicines = await DatabaseHelper.instance.getMedicines();
-    final lowStockMedicines =
-        medicines
-            .where(
-              (medicine) => medicine.stockQty <= medicine.lowStockThreshold,
-            )
-            .toList()
-          ..sort(
-            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-          );
-    if (!mounted) {
-      return;
-    }
-
-    setState(() {
-      _todayBillCount = stats['count'] ?? 0;
-      _todayRevenuePaise = stats['revenue_paise'] ?? 0;
-      _lowStockCount = lowStockMedicines.length;
-      _lowStockMedicines = lowStockMedicines;
-      _loading = false;
-    });
-  }
-
-  void _showLowStockDetails() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) {
-        if (_lowStockMedicines.isEmpty) {
-          return const SafeArea(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('No low stock medicines right now.'),
-            ),
-          );
-        }
-
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Low Stock Details',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 10),
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: _lowStockMedicines.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final medicine = _lowStockMedicines[index];
-                      return ListTile(
-                        dense: true,
-                        title: Text(medicine.name),
-                        subtitle: Text('Batch: ${medicine.batchEd}'),
-                        trailing: Text(
-                          'Stock ${medicine.stockQty} / Alert ${medicine.lowStockThreshold}',
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+  Future<void> _loadStoreInfo() async {
+    final info = await DatabaseHelper.instance.getStoreInfo();
+    if (mounted) setState(() => _storeInfo = info);
   }
 
   @override
   Widget build(BuildContext context) {
-    final dateText = DateFormat('dd MMM yyyy').format(DateTime.now());
-
     return Scaffold(
-      appBar: AppBar(title: const Text('STATE PHARMACY'), centerTitle: true),
-      body: RefreshIndicator(
-        onRefresh: _loadDashboard,
+      appBar: AppBar(
+        title: Text(
+          _storeInfo.shopName,
+          style: const TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.1),
+        ),
+        centerTitle: true,
+      ),
+      body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
           children: [
-            Text(
-              'Today: $dateText',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 16),
-            if (_loading)
-              const Center(child: CircularProgressIndicator())
-            else ...[
-              _summaryCard(
-                title: 'Total Bills Today',
-                value: '$_todayBillCount',
-                icon: Icons.receipt_long,
-              ),
-              const SizedBox(height: 12),
-              _summaryCard(
-                title: 'Total Revenue Today',
-                value: _formatMoney(_todayRevenuePaise),
-                icon: Icons.currency_rupee,
-              ),
-              const SizedBox(height: 12),
-              _summaryCard(
-                title: 'Low Stock Medicines',
-                value: '$_lowStockCount',
-                icon: Icons.warning_amber_rounded,
-                onTap: _showLowStockDetails,
-              ),
-            ],
-            const SizedBox(height: 24),
-            _navButton(
+            // Button 1: New Bill
+            _actionCard(
               context,
-              icon: Icons.add_circle_outline,
-              label: 'New Bill',
+              title: 'New Bill',
+              icon: Icons.add_circle,
+              color: const Color(0xFF1A237E),
               onTap: () async {
                 await Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const NewBillScreen()),
                 );
-                _loadDashboard();
+                _loadStoreInfo();
               },
             ),
-            const SizedBox(height: 12),
-            _navButton(
+            const SizedBox(height: 18),
+
+            // Button 2: Bill Booklet
+            _actionCard(
               context,
-              icon: Icons.list_alt_outlined,
-              label: 'Past Bills',
+              title: 'Bill Booklet',
+              icon: Icons.menu_book_rounded,
+              color: const Color(0xFF00796B),
               onTap: () async {
                 await Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const PastBillsScreen()),
+                  MaterialPageRoute(builder: (_) => const BillBookletScreen()),
                 );
-                _loadDashboard();
+                _loadStoreInfo();
               },
             ),
-            const SizedBox(height: 12),
-            _navButton(
+            const SizedBox(height: 18),
+
+            // Button 3: Settings
+            _actionCard(
               context,
-              icon: Icons.inventory_2_outlined,
-              label: 'Inventory',
+              title: 'Settings',
+              icon: Icons.settings,
+              color: const Color(0xFF5E35B1),
               onTap: () async {
                 await Navigator.push(
                   context,
-                  MaterialPageRoute(
-                    builder: (_) => const MedicineInventoryScreen(),
-                  ),
+                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
                 );
-                _loadDashboard();
-              },
-            ),
-            const SizedBox(height: 12),
-            _navButton(
-              context,
-              icon: Icons.summarize_outlined,
-              label: 'Daily Summary',
-              onTap: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const DailySummaryScreen()),
-                );
-                _loadDashboard();
+                _loadStoreInfo();
               },
             ),
           ],
@@ -205,66 +93,50 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _summaryCard({
+  Widget _actionCard(
+    BuildContext context, {
     required String title,
-    required String value,
     required IconData icon,
-    VoidCallback? onTap,
+    required Color color,
+    required VoidCallback onTap,
   }) {
     return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
           child: Row(
             children: [
-              Icon(icon, size: 36),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title),
-                    const SizedBox(height: 6),
-                    Text(
-                      value,
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                child: Icon(icon, size: 32, color: color),
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.arrow_forward_ios,
+                size: 16,
+                color: Colors.grey.shade400,
               ),
             ],
           ),
         ),
       ),
     );
-  }
-
-  Widget _navButton(
-    BuildContext context, {
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return SizedBox(
-      height: 58,
-      child: ElevatedButton.icon(
-        onPressed: onTap,
-        icon: Icon(icon, size: 28),
-        label: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(label, style: const TextStyle(fontSize: 18)),
-        ),
-      ),
-    );
-  }
-
-  String _formatMoney(int paise) {
-    final rs = paise / 100;
-    return NumberFormat.currency(locale: 'en_IN', symbol: '₹').format(rs);
   }
 }

@@ -1,9 +1,7 @@
-import 'dart:math';
-
 import 'package:sqflite/sqflite.dart';
 
 import '../models/bill.dart';
-import '../models/master_data.dart';
+import '../models/store_info.dart';
 
 class DatabaseHelper {
   DatabaseHelper._();
@@ -11,7 +9,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._();
 
   static const _dbName = 'state_pharmacy.db';
-  static const _dbVersion = 3;
+  static const _dbVersion = 7;
   static const _billsTable = 'bills';
   static const _patientsTable = 'patients';
   static const _doctorsTable = 'doctors';
@@ -36,46 +34,70 @@ class DatabaseHelper {
       version: _dbVersion,
       onCreate: (db, version) async {
         await _createTables(db);
-        await _seedMasterDataIfNeeded(db);
+        await _seedMasterData(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 2) {
-          await _createMasterTables(db);
-          await _seedMasterDataIfNeeded(db);
+        await _createTables(db);
+        if (oldVersion < 7) {
+          // Replace demo medicines with user's actual stock inventory
+          await db.delete(_medicinesTable);
+          for (final name in _seedMedicines) {
+            await db.insert(
+              _medicinesTable,
+              {'name': name.trim()},
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
         }
-        if (oldVersion < 3) {
-          await _ensureMedicinePackColumn(db);
-        }
+        await _seedMasterData(db);
       },
       onOpen: (db) async {
-        await _ensureMedicinePackColumn(db);
-        await _replacePlaceholderMedicineNamesIfNeeded(db);
+        await _createTables(db);
+        await _seedMasterData(db);
       },
     );
   }
 
   Future<void> _createTables(Database db) async {
     await db.execute('''
-      CREATE TABLE $_billsTable (
+      CREATE TABLE IF NOT EXISTS $_billsTable (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         bill_number TEXT,
         patient_name TEXT,
         doctor_name TEXT,
         date TEXT,
         items TEXT,
-        total_paise INTEGER,
-        created_at TEXT
+        total_amount INTEGER DEFAULT 0,
+        created_at TEXT,
+        store_info TEXT
       )
     ''');
 
-    await _createMasterTables(db);
-  }
+    // Ensure total_amount and store_info columns exist on existing tables from older versions
+    final columns = await db.rawQuery('PRAGMA table_info($_billsTable)');
+    final columnNames = columns
+        .map((c) => (c['name'] as String? ?? '').toLowerCase())
+        .toSet();
+    if (!columnNames.contains('total_amount')) {
+      await db.execute(
+        'ALTER TABLE $_billsTable ADD COLUMN total_amount INTEGER DEFAULT 0',
+      );
+      if (columnNames.contains('total_paise')) {
+        await db.execute(
+          'UPDATE $_billsTable SET total_amount = total_paise / 100 WHERE total_amount = 0 OR total_amount IS NULL',
+        );
+      }
+    }
+    if (!columnNames.contains('store_info')) {
+      await db.execute(
+        'ALTER TABLE $_billsTable ADD COLUMN store_info TEXT',
+      );
+    }
 
-  Future<void> _createMasterTables(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_patientsTable (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE,
+        name TEXT UNIQUE COLLATE NOCASE,
         created_at TEXT
       )
     ''');
@@ -83,7 +105,7 @@ class DatabaseHelper {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_doctorsTable (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE,
+        name TEXT UNIQUE COLLATE NOCASE,
         created_at TEXT
       )
     ''');
@@ -91,130 +113,76 @@ class DatabaseHelper {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_medicinesTable (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT,
-        batch_ed TEXT,
-        price_paise INTEGER,
-        units_per_pack INTEGER NOT NULL DEFAULT 1,
-        stock_qty INTEGER,
-        low_stock_threshold INTEGER,
-        updated_at TEXT,
-        UNIQUE(name, batch_ed)
+        name TEXT UNIQUE COLLATE NOCASE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS store_settings (
+        id INTEGER PRIMARY KEY,
+        shop_name TEXT,
+        address TEXT,
+        phone TEXT,
+        dl_no TEXT
       )
     ''');
   }
 
-  Future<void> _seedMasterDataIfNeeded(Database db) async {
+  Future<void> _seedMasterData(Database db) async {
+    final now = DateTime.now().toIso8601String();
+
+    // 1. Seed Patients if empty
     final patientCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM $_patientsTable'),
     );
     if ((patientCount ?? 0) == 0) {
-      final now = DateTime.now().toIso8601String();
       for (final name in _seedPatients) {
-        await db.insert(_patientsTable, {'name': name, 'created_at': now});
+        await db.insert(
+          _patientsTable,
+          {'name': name.trim(), 'created_at': now},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
       }
     }
 
+    // 2. Seed Doctors if empty
     final doctorCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM $_doctorsTable'),
     );
     if ((doctorCount ?? 0) == 0) {
-      final now = DateTime.now().toIso8601String();
       for (final name in _seedDoctors) {
-        await db.insert(_doctorsTable, {'name': name, 'created_at': now});
+        await db.insert(
+          _doctorsTable,
+          {'name': name.trim(), 'created_at': now},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
       }
     }
 
+    // 3. Seed Medicines if empty
     final medicineCount = Sqflite.firstIntValue(
       await db.rawQuery('SELECT COUNT(*) FROM $_medicinesTable'),
     );
     if ((medicineCount ?? 0) == 0) {
-      final random = Random();
-      final now = DateTime.now().toIso8601String();
-      for (var i = 1; i <= 200; i++) {
-        final batch = 'B${1000 + i}/${(i % 12) + 1}27';
-        final price = ((40 + i) * 100) + ((i * 3) % 100);
-        await db.insert(_medicinesTable, {
-          'name': _seedMedicineNameAt(i),
-          'batch_ed': batch,
-          'price_paise': price,
-          'units_per_pack': 1,
-          'stock_qty': 20 + random.nextInt(120),
-          'low_stock_threshold': 10,
-          'updated_at': now,
-        });
-      }
-    }
-
-    await _replacePlaceholderMedicineNamesIfNeeded(db);
-  }
-
-  Future<void> _replacePlaceholderMedicineNamesIfNeeded(Database db) async {
-    final placeholderRows = await db.query(
-      _medicinesTable,
-      columns: ['id', 'batch_ed'],
-      where: "name LIKE 'Medicine %'",
-      orderBy: 'id ASC',
-    );
-
-    if (placeholderRows.isEmpty) {
-      return;
-    }
-
-    var index = 1;
-    final now = DateTime.now().toIso8601String();
-    for (final row in placeholderRows) {
-      final id = (row['id'] as num).toInt();
-      final batch = (row['batch_ed'] as String? ?? '').trim();
-
-      var candidate = _seedMedicineNameAt(index);
-      var updated = false;
-
-      for (var tryCount = 0; tryCount < 6; tryCount++) {
-        final duplicate = await db.query(
+      for (final name in _seedMedicines) {
+        await db.insert(
           _medicinesTable,
-          columns: ['id'],
-          where: 'name = ? AND batch_ed = ? AND id != ?',
-          whereArgs: [candidate, batch, id],
-          limit: 1,
-        );
-
-        if (duplicate.isEmpty) {
-          await db.update(
-            _medicinesTable,
-            {'name': candidate, 'updated_at': now},
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-          updated = true;
-          break;
-        }
-
-        candidate = '${_seedMedicineNameAt(index)} ${tryCount + 1}';
-      }
-
-      if (!updated) {
-        await db.update(
-          _medicinesTable,
-          {'name': '${_seedMedicineNameAt(index)} Tab', 'updated_at': now},
-          where: 'id = ?',
-          whereArgs: [id],
+          {'name': name.trim()},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
         );
       }
-
-      index++;
     }
   }
 
-  String _seedMedicineNameAt(int index) {
-    final base =
-        _seedMedicineBaseNames[(index - 1) % _seedMedicineBaseNames.length];
-    final suffix =
-        _seedMedicineSuffixes[(index - 1) % _seedMedicineSuffixes.length];
-    return suffix.isEmpty ? base : '$base $suffix';
-  }
+  // ==================== BILLS ====================
 
   Future<int> insertBill(Bill bill) async {
     final db = await database;
+    await rememberPatientName(bill.patientName);
+    await rememberDoctorName(bill.doctorName);
+    for (final item in bill.items) {
+      await rememberMedicineName(item.name);
+    }
     return db.insert(_billsTable, bill.toMap());
   }
 
@@ -222,6 +190,11 @@ class DatabaseHelper {
     final db = await database;
     if (bill.id == null) {
       return 0;
+    }
+    await rememberPatientName(bill.patientName);
+    await rememberDoctorName(bill.doctorName);
+    for (final item in bill.items) {
+      await rememberMedicineName(item.name);
     }
     return db.update(
       _billsTable,
@@ -239,58 +212,45 @@ class DatabaseHelper {
       whereArgs: [id],
       limit: 1,
     );
-
     if (rows.isEmpty) {
       return null;
     }
     return Bill.fromMap(rows.first);
   }
 
-  Future<List<Bill>> getAllBills({String search = ''}) async {
+  Future<List<Bill>> getAllBills({
+    String search = '',
+    DateTime? fromDate,
+    DateTime? toDate,
+  }) async {
     final db = await database;
     final trimmed = search.trim();
 
-    List<Map<String, dynamic>> rows;
-    if (trimmed.isEmpty) {
-      rows = await db.query(
-        _billsTable,
-        orderBy: 'datetime(created_at) DESC, id DESC',
-      );
-    } else {
-      rows = await db.query(
-        _billsTable,
-        where: 'patient_name LIKE ? OR date LIKE ?',
-        whereArgs: ['%$trimmed%', '%$trimmed%'],
-        orderBy: 'datetime(created_at) DESC, id DESC',
-      );
+    final whereClauses = <String>[];
+    final whereArgs = <dynamic>[];
+
+    if (trimmed.isNotEmpty) {
+      whereClauses.add('(patient_name LIKE ? OR bill_number LIKE ?)');
+      whereArgs.addAll(['%$trimmed%', '%$trimmed%']);
     }
 
-    return rows.map(Bill.fromMap).toList();
-  }
+    if (fromDate != null) {
+      whereClauses.add('date >= ?');
+      whereArgs.add(_dateToYmd(fromDate));
+    }
 
-  Future<List<Bill>> getBillsByDate(DateTime date) async {
-    final ymd = _dateToYmd(date);
-    final db = await database;
+    if (toDate != null) {
+      whereClauses.add('date <= ?');
+      whereArgs.add(_dateToYmd(toDate));
+    }
+
     final rows = await db.query(
       _billsTable,
-      where: 'date = ?',
-      whereArgs: [ymd],
+      where: whereClauses.isEmpty ? null : whereClauses.join(' AND '),
+      whereArgs: whereArgs.isEmpty ? null : whereArgs,
       orderBy: 'datetime(created_at) DESC, id DESC',
     );
 
-    return rows.map(Bill.fromMap).toList();
-  }
-
-  Future<List<Bill>> getBillsByDateRange(DateTime from, DateTime to) async {
-    final db = await database;
-    final fromYmd = _dateToYmd(from);
-    final toYmd = _dateToYmd(to);
-    final rows = await db.query(
-      _billsTable,
-      where: 'date >= ? AND date <= ?',
-      whereArgs: [fromYmd, toYmd],
-      orderBy: 'date ASC, datetime(created_at) ASC, id ASC',
-    );
     return rows.map(Bill.fromMap).toList();
   }
 
@@ -299,14 +259,15 @@ class DatabaseHelper {
     return db.delete(_billsTable, where: 'id = ?', whereArgs: [id]);
   }
 
-  Future<void> deleteBillAndRestoreStock(Bill bill) async {
+  Future<int> deleteBills(List<int> ids) async {
+    if (ids.isEmpty) return 0;
     final db = await database;
-    await db.transaction((txn) async {
-      await _adjustStockForBillItems(txn, bill.items, increase: true);
-      if (bill.id != null) {
-        await txn.delete(_billsTable, where: 'id = ?', whereArgs: [bill.id]);
-      }
-    });
+    final placeholders = List.filled(ids.length, '?').join(',');
+    return db.delete(
+      _billsTable,
+      where: 'id IN ($placeholders)',
+      whereArgs: ids,
+    );
   }
 
   Future<int> getNextBillNumber() async {
@@ -325,14 +286,9 @@ class DatabaseHelper {
     return maxValue + 1;
   }
 
-  Future<Map<String, int>> getDailyStats(DateTime date) async {
-    final bills = await getBillsByDate(date);
-    final totalPaise = bills.fold<int>(0, (sum, bill) => sum + bill.totalPaise);
+  // ==================== PATIENTS ====================
 
-    return {'count': bills.length, 'revenue_paise': totalPaise};
-  }
-
-  Future<List<String>> getPatientNames({String search = ''}) async {
+  Future<List<String>> getPatients({String search = ''}) async {
     final db = await database;
     final trimmed = search.trim();
     final rows = await db.query(
@@ -341,26 +297,12 @@ class DatabaseHelper {
       where: trimmed.isEmpty ? null : 'name LIKE ?',
       whereArgs: trimmed.isEmpty ? null : ['%$trimmed%'],
       orderBy: 'name COLLATE NOCASE ASC',
-      limit: 200,
+      limit: 300,
     );
     return rows.map((e) => (e['name'] as String? ?? '').trim()).toList();
   }
 
-  Future<List<String>> getDoctorNames({String search = ''}) async {
-    final db = await database;
-    final trimmed = search.trim();
-    final rows = await db.query(
-      _doctorsTable,
-      columns: ['name'],
-      where: trimmed.isEmpty ? null : 'name LIKE ?',
-      whereArgs: trimmed.isEmpty ? null : ['%$trimmed%'],
-      orderBy: 'name COLLATE NOCASE ASC',
-      limit: 200,
-    );
-    return rows.map((e) => (e['name'] as String? ?? '').trim()).toList();
-  }
-
-  Future<void> upsertPatientName(String value) async {
+  Future<void> rememberPatientName(String value) async {
     final name = value.trim();
     if (name.isEmpty) {
       return;
@@ -372,7 +314,53 @@ class DatabaseHelper {
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
-  Future<void> upsertDoctorName(String value) async {
+  Future<int> updatePatient(String oldName, String newName) async {
+    final db = await database;
+    return db.update(
+      _patientsTable,
+      {'name': newName.trim()},
+      where: 'name = ? COLLATE NOCASE',
+      whereArgs: [oldName.trim()],
+    );
+  }
+
+  Future<int> deletePatient(String name) async {
+    final db = await database;
+    return db.delete(
+      _patientsTable,
+      where: 'name = ?',
+      whereArgs: [name.trim()],
+    );
+  }
+
+  Future<int> deletePatients(List<String> names) async {
+    if (names.isEmpty) return 0;
+    final db = await database;
+    final placeholders = List.filled(names.length, '?').join(',');
+    return db.delete(
+      _patientsTable,
+      where: 'name IN ($placeholders)',
+      whereArgs: names.map((e) => e.trim()).toList(),
+    );
+  }
+
+  // ==================== DOCTORS ====================
+
+  Future<List<String>> getDoctors({String search = ''}) async {
+    final db = await database;
+    final trimmed = search.trim();
+    final rows = await db.query(
+      _doctorsTable,
+      columns: ['name'],
+      where: trimmed.isEmpty ? null : 'name LIKE ?',
+      whereArgs: trimmed.isEmpty ? null : ['%$trimmed%'],
+      orderBy: 'name COLLATE NOCASE ASC',
+      limit: 300,
+    );
+    return rows.map((e) => (e['name'] as String? ?? '').trim()).toList();
+  }
+
+  Future<void> rememberDoctorName(String value) async {
     final name = value.trim();
     if (name.isEmpty) {
       return;
@@ -384,279 +372,110 @@ class DatabaseHelper {
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
-  Future<List<MedicineMaster>> getMedicines({String search = ''}) async {
+  Future<int> updateDoctor(String oldName, String newName) async {
     final db = await database;
-    await _replacePlaceholderMedicineNamesIfNeeded(db);
+    return db.update(
+      _doctorsTable,
+      {'name': newName.trim()},
+      where: 'name = ? COLLATE NOCASE',
+      whereArgs: [oldName.trim()],
+    );
+  }
+
+  Future<int> deleteDoctor(String name) async {
+    final db = await database;
+    return db.delete(
+      _doctorsTable,
+      where: 'name = ?',
+      whereArgs: [name.trim()],
+    );
+  }
+
+  Future<int> deleteDoctors(List<String> names) async {
+    if (names.isEmpty) return 0;
+    final db = await database;
+    final placeholders = List.filled(names.length, '?').join(',');
+    return db.delete(
+      _doctorsTable,
+      where: 'name IN ($placeholders)',
+      whereArgs: names.map((e) => e.trim()).toList(),
+    );
+  }
+
+  // ==================== MEDICINES ====================
+
+  Future<List<String>> getMedicines({String search = ''}) async {
+    final db = await database;
     final trimmed = search.trim();
     final rows = await db.query(
       _medicinesTable,
-      where: trimmed.isEmpty ? null : 'name LIKE ? OR batch_ed LIKE ?',
-      whereArgs: trimmed.isEmpty ? null : ['%$trimmed%', '%$trimmed%'],
+      columns: ['name'],
+      where: trimmed.isEmpty ? null : 'name LIKE ?',
+      whereArgs: trimmed.isEmpty ? null : ['%$trimmed%'],
       orderBy: 'name COLLATE NOCASE ASC',
-      limit: 300,
+      limit: 1500,
     );
-    return rows.map(MedicineMaster.fromMap).toList();
+    return rows.map((e) => (e['name'] as String? ?? '').trim()).toList();
   }
 
-  Future<MedicineMaster?> getMedicineById(int id) async {
-    final db = await database;
-    final rows = await db.query(
-      _medicinesTable,
-      where: 'id = ?',
-      whereArgs: [id],
-      limit: 1,
-    );
-    if (rows.isEmpty) {
-      return null;
-    }
-    return MedicineMaster.fromMap(rows.first);
-  }
-
-  Future<MedicineMaster?> getMedicineByNameAndBatch({
-    required String name,
-    required String batchEd,
-  }) async {
-    final normalizedName = name.trim();
-    final normalizedBatch = batchEd.trim();
-    if (normalizedName.isEmpty) {
-      return null;
-    }
-
-    final db = await database;
-    final rows = await db.query(
-      _medicinesTable,
-      where: normalizedBatch.isEmpty ? 'name = ?' : 'name = ? AND batch_ed = ?',
-      whereArgs: normalizedBatch.isEmpty
-          ? [normalizedName]
-          : [normalizedName, normalizedBatch],
-      orderBy: normalizedBatch.isEmpty ? 'updated_at DESC, id DESC' : null,
-      limit: 1,
-    );
-
-    if (rows.isEmpty) {
-      return null;
-    }
-    return MedicineMaster.fromMap(rows.first);
-  }
-
-  Future<List<String>> getBatchHistoryByMedicineName(
-    String medicineName,
-  ) async {
-    final name = medicineName.trim();
+  Future<void> rememberMedicineName(String value) async {
+    final name = value.trim();
     if (name.isEmpty) {
-      return [];
-    }
-    final db = await database;
-    final rows = await db.query(
-      _medicinesTable,
-      columns: ['batch_ed'],
-      where: 'name = ?',
-      whereArgs: [name],
-      orderBy: 'updated_at DESC, id DESC',
-      limit: 50,
-    );
-    final values = <String>[];
-    for (final row in rows) {
-      final batch = (row['batch_ed'] as String? ?? '').trim();
-      if (batch.isNotEmpty && !values.contains(batch)) {
-        values.add(batch);
-      }
-    }
-    return values;
-  }
-
-  Future<int> saveMedicine({
-    int? id,
-    required String name,
-    required String batchEd,
-    required int pricePaise,
-    int unitsPerPack = 1,
-    int stockQty = 0,
-    int lowStockThreshold = 10,
-    DatabaseExecutor? executor,
-  }) async {
-    final normalizedName = name.trim();
-    final normalizedBatch = batchEd.trim();
-    if (normalizedName.isEmpty) {
-      return 0;
-    }
-
-    final db = executor ?? await database;
-    final now = DateTime.now().toIso8601String();
-    final values = {
-      'name': normalizedName,
-      'batch_ed': normalizedBatch,
-      'price_paise': pricePaise,
-      'units_per_pack': unitsPerPack <= 0 ? 1 : unitsPerPack,
-      'stock_qty': stockQty,
-      'low_stock_threshold': lowStockThreshold,
-      'updated_at': now,
-    };
-
-    if (id != null) {
-      return db.update(
-        _medicinesTable,
-        values,
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-    }
-
-    final insertedId = await db.insert(
-      _medicinesTable,
-      values,
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
-    if (insertedId > 0) {
-      return insertedId;
-    }
-
-    return db.update(
-      _medicinesTable,
-      values,
-      where: 'name = ? AND batch_ed = ?',
-      whereArgs: [normalizedName, normalizedBatch],
-    );
-  }
-
-  Future<List<String>> reduceStockForBillItems(
-    List<BillItem> items, {
-    DatabaseExecutor? executor,
-  }) async {
-    final db = executor ?? await database;
-    return _adjustStockForBillItems(db, items, increase: false);
-  }
-
-  Future<void> restoreStockForBillItems(
-    List<BillItem> items, {
-    DatabaseExecutor? executor,
-  }) async {
-    final db = executor ?? await database;
-    await _adjustStockForBillItems(db, items, increase: true);
-  }
-
-  Future<void> replaceBill({
-    required Bill oldBill,
-    required Bill newBill,
-  }) async {
-    final db = await database;
-    if (oldBill.id == null) {
       return;
     }
-
-    await db.transaction((txn) async {
-      await restoreStockForBillItems(oldBill.items, executor: txn);
-      await txn.update(
-        _billsTable,
-        newBill.copyWith(id: oldBill.id).toMap(),
-        where: 'id = ?',
-        whereArgs: [oldBill.id],
-      );
-      await reduceStockForBillItems(newBill.items, executor: txn);
-    });
-  }
-
-  Future<List<String>> _adjustStockForBillItems(
-    DatabaseExecutor db,
-    List<BillItem> items, {
-    required bool increase,
-  }) async {
-    final lowStockNames = <String>{};
-
-    for (final item in items) {
-      final name = item.name.trim();
-      final batch = item.batchEd.trim();
-      if (name.isEmpty) {
-        continue;
-      }
-
-      final existing = await db.query(
-        _medicinesTable,
-        where: 'name = ? AND batch_ed = ?',
-        whereArgs: [name, batch],
-        limit: 1,
-      );
-
-      if (existing.isEmpty) {
-        await saveMedicine(
-          executor: db,
-          name: name,
-          batchEd: batch,
-          pricePaise: item.unitRatePaise,
-          unitsPerPack: 1,
-          stockQty: 0,
-          lowStockThreshold: 10,
-        );
-      }
-
-      final refreshed = await db.query(
-        _medicinesTable,
-        where: 'name = ? AND batch_ed = ?',
-        whereArgs: [name, batch],
-        limit: 1,
-      );
-      if (refreshed.isEmpty) {
-        continue;
-      }
-
-      final row = refreshed.first;
-      final id = (row['id'] as num).toInt();
-      final stock = (row['stock_qty'] as num?)?.toInt() ?? 0;
-      final threshold = (row['low_stock_threshold'] as num?)?.toInt() ?? 10;
-      final quantity = max(0, item.qty);
-      final updatedStock = increase
-          ? (stock + quantity)
-          : max(0, stock - quantity);
-
-      await db.update(
-        _medicinesTable,
-        {
-          'stock_qty': updatedStock,
-          'price_paise': item.unitRatePaise,
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-
-      if (updatedStock <= threshold) {
-        lowStockNames.add(name);
-      }
-    }
-
-    return lowStockNames.toList()..sort();
-  }
-
-  Future<int> deleteMedicine(int id) async {
     final db = await database;
-    return db.delete(_medicinesTable, where: 'id = ?', whereArgs: [id]);
+    await db.insert(_medicinesTable, {
+      'name': name,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
-  Future<int> deleteAllMedicines() async {
+  Future<int> updateMedicine(String oldName, String newName) async {
     final db = await database;
-    return db.delete(_medicinesTable);
-  }
-
-  Future<void> _ensureMedicinePackColumn(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info($_medicinesTable)');
-    final hasPackColumn = columns.any((column) {
-      final name = (column['name'] as String? ?? '').trim();
-      return name == 'units_per_pack';
-    });
-
-    if (!hasPackColumn) {
-      await db.execute(
-        'ALTER TABLE $_medicinesTable ADD COLUMN units_per_pack INTEGER NOT NULL DEFAULT 1',
-      );
-    }
-  }
-
-  Future<int> getLowStockCount() async {
-    final db = await database;
-    final rows = await db.rawQuery(
-      'SELECT COUNT(*) AS c FROM $_medicinesTable WHERE stock_qty <= low_stock_threshold',
+    return db.update(
+      _medicinesTable,
+      {'name': newName.trim()},
+      where: 'name = ? COLLATE NOCASE',
+      whereArgs: [oldName.trim()],
     );
-    return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<int> deleteMedicine(String name) async {
+    final db = await database;
+    return db.delete(
+      _medicinesTable,
+      where: 'name = ?',
+      whereArgs: [name.trim()],
+    );
+  }
+
+  Future<int> deleteMedicines(List<String> names) async {
+    if (names.isEmpty) return 0;
+    final db = await database;
+    final placeholders = List.filled(names.length, '?').join(',');
+    return db.delete(
+      _medicinesTable,
+      where: 'name IN ($placeholders)',
+      whereArgs: names.map((e) => e.trim()).toList(),
+    );
+  }
+
+  Future<int> addMedicinesBulk(List<String> names) async {
+    final db = await database;
+    var count = 0;
+    await db.transaction((txn) async {
+      for (final raw in names) {
+        final name = raw.trim();
+        if (name.isNotEmpty) {
+          final res = await txn.insert(
+            _medicinesTable,
+            {'name': name},
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+          if (res > 0) count++;
+        }
+      }
+    });
+    return count;
   }
 
   String _dateToYmd(DateTime date) {
@@ -665,66 +484,167 @@ class DatabaseHelper {
     return '${date.year}-$month-$day';
   }
 
+  Future<StoreInfo> getStoreInfo() async {
+    try {
+      final db = await database;
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS store_settings (
+          id INTEGER PRIMARY KEY,
+          shop_name TEXT,
+          address TEXT,
+          phone TEXT,
+          dl_no TEXT
+        )
+      ''');
+      final rows = await db.query('store_settings', where: 'id = 1');
+      if (rows.isEmpty) {
+        return const StoreInfo();
+      }
+      return StoreInfo.fromMap(rows.first);
+    } catch (_) {
+      return const StoreInfo();
+    }
+  }
+
+  Future<void> saveStoreInfo(StoreInfo info) async {
+    final db = await database;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS store_settings (
+        id INTEGER PRIMARY KEY,
+        shop_name TEXT,
+        address TEXT,
+        phone TEXT,
+        dl_no TEXT
+      )
+    ''');
+    await db.insert(
+      'store_settings',
+      {'id': 1, ...info.toMap()},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // ==================== SEED DATA ====================
+
   static const List<String> _seedPatients = [
     'Aakash',
     'Aarthi',
     'Abinaya',
     'Akila',
     'Akshaya',
+    'Amudha',
     'Anand',
     'Anitha',
     'Aravind',
+    'Arumugam',
     'Arun Kumar',
+    'Ayyappan',
     'Balaji',
+    'Balamurugan',
     'Banu Priya',
     'Bharathi',
+    'Bhuvaneswari',
+    'Boopathi',
+    'Chellappa',
     'Chitra',
     'Deepa',
     'Dhanush',
+    'Dinesh',
     'Divya',
     'Elango',
     'Fathima',
     'Ganesan',
     'Gayathri',
+    'Geetha',
+    'Gomathi',
+    'Govindaraj',
     'Gowri',
-    'Hari',
+    'Hariharan',
     'Hemalatha',
     'Ilamaran',
     'Indumathi',
     'Jeeva',
     'Jothi',
+    'Kalaiselvi',
+    'Kannan',
+    'Karpagam',
     'Karthik',
+    'Karuppasamy',
     'Kavitha',
     'Keerthi',
     'Kishore',
+    'Kokila',
+    'Kousalya',
+    'Krishnan',
+    'Kumar',
+    'Lakshmanan',
     'Lakshmi',
     'Madhan',
+    'Madhavan',
     'Mahalakshmi',
+    'Malathi',
     'Manikandan',
+    'Marimuthu',
     'Meena',
+    'Meenakshi',
+    'Menaka',
     'Mohan',
+    'Murugan',
+    'Muthu',
+    'Nagaraj',
     'Nandhini',
+    'Natarajan',
     'Naveen',
     'Nirmala',
+    'Palani',
     'Pandi',
+    'Pandian',
     'Parvathi',
+    'Perumal',
+    'Ponmalar',
+    'Poongodi',
     'Prabhu',
+    'Prakash',
     'Priya',
+    'Radha',
+    'Radhakrishnan',
     'Ragavan',
+    'Rajeswari',
     'Raji',
     'Ramesh',
+    'Ramar',
     'Revathi',
+    'Saranya',
     'Saravanan',
     'Sathya',
+    'Sekar',
+    'Selvam',
     'Selvi',
+    'Senthil',
     'Shalini',
+    'Shanthi',
+    'Shenbagam',
+    'Siva',
     'Sivakumar',
     'Sowmiya',
     'Srinivasan',
+    'Subhashini',
+    'Subramanian',
     'Sujatha',
+    'Sumathi',
+    'Sundaram',
+    'Suresh',
     'Tamilselvi',
+    'Thangavel',
+    'Thilagavathi',
     'Udhaya',
+    'Uma',
+    'Vasanthi',
+    'Velu',
     'Vignesh',
+    'Vigneshwaran',
+    'Vijay',
+    'Vijaya',
     'Yamuna',
   ];
 
@@ -751,116 +671,120 @@ class DatabaseHelper {
     'Dr. Z. Nivetha, MBBS',
   ];
 
-  static const List<String> _seedMedicineBaseNames = [
-    'Dolo',
-    'Paracetamol',
-    'Crocin',
-    'Calpol',
-    'Azithral',
-    'Azithromycin',
-    'Amoxyclav',
-    'Amoxicillin',
-    'Cetrizine',
-    'Levocetirizine',
-    'Montair',
-    'Sinarest',
-    'Rantac',
-    'Pantocid',
-    'Pan',
-    'Omez',
-    'Rabekind',
-    'Rablet',
-    'Aciloc',
-    'Domstal',
-    'Ondem',
-    'Emeset',
-    'Norflox',
-    'Taxim',
-    'Ciplox',
-    'Ciprofloxacin',
-    'Oflox',
-    'Metrogyl',
-    'Tinidazole',
-    'Zifi',
-    'Cefixime',
-    'Doxy',
-    'Doxycycline',
-    'Azee',
-    'Augmentin',
-    'Mox',
-    'Monocef',
-    'Becosules',
-    'Neurobion',
-    'Shelcal',
-    'Calcimax',
-    'Limcee',
-    'Zincovit',
-    'Liv 52',
-    'Benadryl',
-    'Alex',
-    'Ascoril',
-    'TusQ',
-    'Honitus',
-    'Vicks',
-    'Volini',
-    'Moov',
-    'Iodex',
-    'Diclomol',
-    'Combiflam',
-    'Brufen',
-    'Ibuprofen',
-    'Nise',
-    'Aceclo',
-    'Zerodol',
-    'Bandy',
-    'Albendazole',
-    'ORS',
-    'Electral',
-    'Digene',
-    'Gelusil',
-    'Eno',
-    'Looz',
-    'Duphalac',
-    'Deriphyllin',
-    'Asthalin',
-    'Budecort',
-    'Foracort',
-    'Montek',
-    'Nocold',
-    'D Cold',
-    'Nasalon',
-    'Betadine',
-    'Soframycin',
-    'Mupirocin',
-    'Candid',
-    'Clotrimazole',
-    'Ketoconazole',
-    'Panderm',
-    'Dermadew',
-    'Luliconazole',
-    'Atarax',
-    'Allegra',
-    'Fexofenadine',
-    'Amlong',
-    'Telma',
-    'Ecosprin',
-    'Glycomet',
-    'Glimisave',
-    'Insugen',
-    'Thyronorm',
-    'Folvite',
-  ];
-
-  static const List<String> _seedMedicineSuffixes = [
-    '250',
-    '500',
-    '650',
-    'DS',
-    'Forte',
-    'Plus',
-    'Tab',
-    'Cap',
-    'Syrup',
-    '',
+  static const List<String> _seedMedicines = [
+    'SPASMONIL TABLET',
+    'NORLUT-N TABLET',
+    'OMNI SPRAY 35GM',
+    'KUF-D DX TABLET',
+    'CETIRIZINE TABLET',
+    'LUPISULIDE-P TABLET',
+    'FLOXIP-250 TABLET',
+    'COBITEX TABLET',
+    'AMLIP-5 TABLET',
+    'AFENAX PLUS TABLET',
+    'ANALYTICA PREG CARD',
+    'AMELIPARA 650 TABLET',
+    'DICOLD TABLET',
+    'ESOMEFOL-DSR TABLET',
+    'CEFOEXPRESS 500MG TABLET',
+    'MOVECIC PLUS SPRAY',
+    'GEOFITCH CAPSULE',
+    'DICLOMIN PAIN RELIEF GEL',
+    'ACECLO-SP TABLET',
+    'PARACETAMOL 500MG TABLET',
+    'ALKOX-DX SYRUP',
+    'ALMOX 250MG CAPSULE',
+    'OMEE-20 CAPSULE',
+    'ACEFENAC-P TABLET',
+    'CIPLADINE POWDER',
+    'COFSILS LOZENGES ORANGE',
+    'ACENEXT MR TABLET',
+    'TURPENTINE OIL 100ML',
+    'BYZYME SYRUP 200ML',
+    'APPTEX 450ML',
+    'BODIZ KNEE CAP EXTRA LARGE',
+    'BODIZ KNEE CAP MEDIUM',
+    'HYDROGEN PEROXIDE 100ML',
+    'CIPZEN FORTE TABLET',
+    'JMS MEDITAPE',
+    'IDEAL GRIPE WATER',
+    'BODIZON COLLAR MEDIUM',
+    'ERYEE-250MG TABLET',
+    'ROLLER BANDAGE 10CM',
+    'NUBION FORTE TABLET',
+    'OMEGA B COMPLEX CAPSULE',
+    'CAMPICILLIN 250MG CAPSULE',
+    'HANZAPLAST REGULAR',
+    'OCEAN PEARLS CAPSULE',
+    'GARLIC PLUS CAPSULE',
+    'CHLORAMPHENICOL EYE OINTMENT',
+    'SIMCOUPIN-ZYME TABLET',
+    'AMELAMET CREAM 15GM',
+    'SUNSHINE SOAP 75GM',
+    'OMEE COOL MINT',
+    'KETO-Z SOAP 75GM',
+    'STIL 500 TABLET',
+    'ESKUF DX 100ML',
+    'NCOLO TABLET',
+    'ICHTHAMMOL GLYCERIN 15GM',
+    'CLOBETA-GM CREAM',
+    'COLDFREE CAPSULE',
+    'DICLOLAB GEL',
+    'ESKUF-LS SYRUP',
+    'GENTALAB EYE/EAR DROPS',
+    'VITRESON FORTE TABLET',
+    'DERMI CREAM',
+    'MELA CREAM',
+    'FUNGINIL-D CREAM',
+    'C-CEN PLUS TABLET',
+    'C-CEN TABLET',
+    'SILDEN JELLY',
+    'LONG DRIVE SPRAY',
+    'DIAPER PULL UP',
+    'PANTO 40 TABLET',
+    'ALMOXY 250MG CAPSULE',
+    'ACID-MPS GEL',
+    'TRIDERM CREAM',
+    'TRIDERM PLUS CREAM',
+    'KETALAB APPLICATION',
+    'RUMANOL DICLO OIL',
+    'GELCID MPS',
+    'SAIBOL OINTMENT 15GM',
+    'WALAMOX CV 375 TABLET',
+    'PENTAB TABLET',
+    'CIPCAL 250MG TABLET',
+    'ZINCOTOP DROPS 15ML',
+    'LEVOFLOXPRESS 500MG TABLET',
+    'TELMIZEN 20 TABLET',
+    'ZEEBEE SYRUP 10ML',
+    'ZENEGRA 50MG TABLET',
+    'ZENEGRA 100MG TABLET',
+    'FREELEX PLUS SYRUP',
+    'DERMIFORD CREAM 15GM',
+    'FOURDERM CREAM 5GM',
+    'CIPLADINE POWDER 10GM',
+    'DISPOVAN SYRINGE 3ML',
+    'OMNI GEL 10GM',
+    'BIOCOF MINT 100ML',
+    'REXCOF DX 100ML SYRUP',
+    'CORALTULSI COLD SYRUP 100ML',
+    'SOTRETROID PLUS 5GM',
+    'BIOCOF MINT 60ML',
+    'PRES DICLOGEL 30GM',
+    'MACMOL PLUS CAPSULE',
+    'ROLLER BANDAGE 5CM',
+    'ROLLER BANDAGE 7.5CM',
+    'SANIFEX 200ML',
+    'OLUFORD CREAM 30GM',
+    'SKINSHINE CREAM',
+    'CEFLOX EYE/EAR DROPS',
+    'CEFLOX-DEX EYE/EAR DROPS',
+    'VOLIZ DICLO GEL',
+    'LOPOPAR CAPSULE',
+    'N-FLOX B 400MG TABLET',
+    'SILVEZ PLUS CREAM',
+    'BIOCHEMDRYL',
+    'ALKACITRAL SYRUP',
+    'BIOGESIC TABLET',
   ];
 }

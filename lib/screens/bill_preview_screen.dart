@@ -7,13 +7,19 @@ import 'package:share_plus/share_plus.dart';
 
 import '../db/database_helper.dart';
 import '../models/bill.dart';
+import '../models/store_info.dart';
 import '../utils/pdf_generator.dart';
 import 'new_bill_screen.dart';
 
 class BillPreviewScreen extends StatefulWidget {
-  const BillPreviewScreen({super.key, required this.bill});
+  const BillPreviewScreen({
+    super.key,
+    required this.bill,
+    this.isDraft = false,
+  });
 
   final Bill bill;
+  final bool isDraft;
 
   @override
   State<BillPreviewScreen> createState() => _BillPreviewScreenState();
@@ -23,84 +29,134 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
   static const Color _inkBlue = Color(0xFF445E9A);
   bool _busy = false;
   late Bill _bill;
+  StoreInfo _storeInfo = const StoreInfo();
 
   @override
   void initState() {
     super.initState();
     _bill = widget.bill;
+    if (_bill.storeInfo != null) {
+      _storeInfo = _bill.storeInfo!;
+    } else {
+      _loadStoreInfo();
+    }
   }
 
-  List<BillItem> get _filledItems => _bill.items
-      .where((e) => e.name.trim().isNotEmpty)
-      .toList(growable: false);
+  Future<void> _loadStoreInfo() async {
+    final info = await DatabaseHelper.instance.getStoreInfo();
+    if (mounted) setState(() => _storeInfo = info);
+  }
+
+  List<BillItem> get _filledItems =>
+      _bill.items.where((e) => e.name.trim().isNotEmpty).toList();
+
+  Future<void> _sharePdf() async {
+    setState(() => _busy = true);
+    try {
+      final file = await PdfGenerator.generateBillPdf(
+        _bill,
+        storeInfo: _storeInfo,
+      );
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: '${_storeInfo.shopName} Bill ${_bill.billNumber}',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _printPdf() async {
+    setState(() => _busy = true);
+    try {
+      await Printing.layoutPdf(
+        onLayout: (format) async {
+          final bytes = await PdfGenerator.buildBillPdfBytes(
+            _bill,
+            storeInfo: _storeInfo,
+            pageFormat: format,
+          );
+          return Uint8List.fromList(bytes);
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editBill() async {
+    final updated = await Navigator.push<Bill>(
+      context,
+      MaterialPageRoute(builder: (_) => NewBillScreen(bill: _bill)),
+    );
+    if (updated != null && mounted) {
+      setState(() => _bill = updated);
+    }
+  }
+
+  Future<void> _deleteBill() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Bill'),
+        content: Text('Delete Bill No ${_bill.billNumber}?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true && _bill.id != null) {
+      await DatabaseHelper.instance.deleteBill(_bill.id!);
+      if (mounted) Navigator.pop(context, true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Bill Preview'),
+        title: Text(widget.isDraft ? 'Preview Bill' : 'Bill #${_bill.billNumber}'),
         actions: [
-          IconButton(
-            tooltip: 'Edit Bill',
-            icon: const Icon(Icons.edit),
-            onPressed: _busy ? null : _editBill,
-          ),
-          IconButton(
-            tooltip: 'Delete Bill',
-            icon: const Icon(Icons.delete_outline),
-            onPressed: _busy ? null : _deleteBill,
-          ),
+          if (!widget.isDraft) ...[
+            IconButton(
+              tooltip: 'Print Bill Slip',
+              icon: const Icon(Icons.print),
+              onPressed: _busy ? null : _printPdf,
+            ),
+            IconButton(
+              tooltip: 'Share PDF',
+              icon: const Icon(Icons.share),
+              onPressed: _busy ? null : _sharePdf,
+            ),
+            IconButton(
+              tooltip: 'Edit Bill',
+              icon: const Icon(Icons.edit),
+              onPressed: _busy ? null : _editBill,
+            ),
+            IconButton(
+              tooltip: 'Delete Bill',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: _busy ? null : _deleteBill,
+            ),
+          ],
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(12),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: AspectRatio(aspectRatio: 0.82, child: _billSlipCard()),
-                ),
-              ),
-            ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 540),
+            child: _billSlipCard(),
           ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              children: [
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton.icon(
-                    onPressed: _busy ? null : _sharePdf,
-                    icon: const Icon(Icons.share),
-                    label: const Text('Share PDF'),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton.icon(
-                    onPressed: _busy ? null : _printPdf,
-                    icon: const Icon(Icons.print),
-                    label: const Text('Print'),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: OutlinedButton(
-                    onPressed: _busy ? null : () => Navigator.pop(context),
-                    child: const Text('Back'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -119,13 +175,18 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
         child: Padding(
           padding: const EdgeInsets.all(6),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  const Text(
-                    'No.',
-                    style: TextStyle(color: _inkBlue, fontSize: 11),
+                  Text(
+                    'No. ${bill.billNumber}',
+                    style: const TextStyle(
+                      color: _inkBlue,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const Spacer(),
                   const Text(
@@ -138,7 +199,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                   ),
                   const Spacer(),
                   Text(
-                    'Ph: +91 9865605061',
+                    'Ph: ${_storeInfo.phone}',
                     style: const TextStyle(color: _inkBlue, fontSize: 11),
                   ),
                 ],
@@ -149,10 +210,10 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                   border: Border.all(color: _inkBlue, width: 1),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                child: const Text(
-                  'STATE PHARMACY',
+                child: Text(
+                  _storeInfo.shopName,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: _inkBlue,
                     fontSize: 24,
                     fontWeight: FontWeight.w800,
@@ -161,10 +222,10 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                 ),
               ),
               const SizedBox(height: 3),
-              const Text(
-                '10, Kamarajar Bus Stand,North-West Municipal Complex,Dindigul.',
+              Text(
+                _storeInfo.address,
                 textAlign: TextAlign.center,
-                style: TextStyle(color: _inkBlue, fontSize: 9.5),
+                style: const TextStyle(color: _inkBlue, fontSize: 9.5),
               ),
               const SizedBox(height: 6),
               _lineField(
@@ -179,11 +240,10 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
               Table(
                 border: TableBorder.all(color: _inkBlue, width: 1),
                 columnWidths: const {
-                  0: FlexColumnWidth(0.8),
-                  1: FlexColumnWidth(2.5),
-                  2: FlexColumnWidth(1.35),
+                  0: FlexColumnWidth(0.55),
+                  1: FlexColumnWidth(3.05),
+                  2: FlexColumnWidth(1.45),
                   3: FlexColumnWidth(1.05),
-                  4: FlexColumnWidth(1.15),
                 },
                 children: [
                   const TableRow(
@@ -191,12 +251,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                       _SlipCell('Qty', header: true, align: TextAlign.center),
                       _SlipCell('Particulars', header: true),
                       _SlipCell('B.N. ED', header: true),
-                      _SlipCell('Rate', header: true, align: TextAlign.right),
-                      _SlipCell(
-                        'Line Total',
-                        header: true,
-                        align: TextAlign.right,
-                      ),
+                      _SlipCell('Amount (₹)', header: true, align: TextAlign.right),
                     ],
                   ),
                   ...rows.map(
@@ -204,37 +259,53 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
                       children: [
                         _SlipCell(row.qty, align: TextAlign.center),
                         _SlipCell(row.particulars),
-                        _SlipCell(row.batchEd),
-                        _SlipCell(row.rate, align: TextAlign.right),
-                        _SlipCell(row.amount, align: TextAlign.right),
+                        row.isTotal
+                            ? _SlipCell(
+                                row.batchEd,
+                                bold: true,
+                                align: TextAlign.left,
+                              )
+                            : _BatchEdSlipCell(row.batchEd),
+                        _SlipCell(
+                          row.amount,
+                          bold: row.isTotal,
+                          align: TextAlign.right,
+                        ),
                       ],
                     ),
                   ),
                 ],
               ),
-              const Spacer(),
+              const SizedBox(height: 8),
+              Text(
+                _storeInfo.dlNo,
+                style: const TextStyle(color: _inkBlue, fontSize: 11),
+              ),
+              const SizedBox(height: 18),
               Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisAlignment: MainAxisAlignment.start,
                 children: [
-                  const Expanded(
-                    child: Text(
-                      'DL.No:2561 / MDU 20-21',
-                      style: TextStyle(color: _inkBlue, fontSize: 11),
-                    ),
-                  ),
                   Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _totalLine('DISCOUNT', '0.00', bold: false),
-                      _totalLine(
-                        'TOTAL',
-                        '${bill.totalPaise ~/ 100}.${(bill.totalPaise % 100).toString().padLeft(2, '0')}',
-                        bold: true,
+                      Container(
+                        width: 120,
+                        decoration: const BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: _inkBlue, width: 0.9),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      const Text(
+                        'Pharmacist Sign',
+                        style: TextStyle(color: _inkBlue, fontSize: 9.5),
                       ),
                     ],
                   ),
                 ],
               ),
+              const SizedBox(height: 4),
             ],
           ),
         ),
@@ -283,169 +354,97 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     );
   }
 
-  Widget _totalLine(String label, String value, {required bool bold}) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '$label ',
-          style: TextStyle(
-            color: _inkBlue,
-            fontSize: 11,
-            fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-          ),
-        ),
-        Container(
-          width: 78,
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: _inkBlue, width: 0.9)),
-          ),
-          alignment: Alignment.centerRight,
-          child: Text(
-            value,
-            style: TextStyle(
-              color: _inkBlue,
-              fontSize: 11,
-              fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   List<_PreviewRow> _buildRows() {
     final rows = _filledItems
         .map(
           (item) => _PreviewRow(
             qty: item.qty <= 0 ? '' : item.qty.toString(),
-            particulars: _cleanMedicineName(item.name),
-            batchEd: item.batchEd,
-            rate: item.unitRatePaise <= 0
-                ? ''
-                : _formatMoney(item.unitRatePaise),
-            amount: item.amountPaise <= 0
-                ? ''
-                : '${item.qty} x ${_formatMoney(item.unitRatePaise)} = ${_formatMoney(item.amountPaise)}',
+            particulars: item.name,
+            batchEd: item.displayBatchEd,
+            amount: item.amount <= 0 ? '' : '₹${item.amount}',
           ),
         )
         .toList();
 
-    while (rows.length < 8) {
+    while (rows.length < 7) {
       rows.add(const _PreviewRow());
     }
+    rows.add(
+      _PreviewRow(
+        batchEd: 'TOTAL',
+        amount: '₹${_bill.totalAmount}',
+        isTotal: true,
+      ),
+    );
     return rows;
   }
+}
 
-  String _formatMoney(int paise) {
-    final rs = paise / 100;
-    return NumberFormat.currency(locale: 'en_IN', symbol: '₹').format(rs);
-  }
+class _BatchEdSlipCell extends StatelessWidget {
+  const _BatchEdSlipCell(this.value);
 
-  String _cleanMedicineName(String value) {
-    var cleaned = value.trim();
-    cleaned = cleaned.replaceAll(RegExp(r'^\d+\s*[-.:)]\s*'), '');
-    cleaned = cleaned.replaceAll(
-      RegExp(r'\s*\(\s*id\s*[:#-]?\s*\d+\s*\)', caseSensitive: false),
-      '',
-    );
-    cleaned = cleaned.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
-    return cleaned;
-  }
+  final String value;
 
-  Future<void> _sharePdf() async {
-    setState(() {
-      _busy = true;
-    });
-
-    try {
-      final file = await PdfGenerator.generateBillPdf(_bill);
-      await Share.shareXFiles([
-        XFile(file.path),
-      ], text: 'State Pharmacy Bill ${_bill.billNumber}');
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _printPdf() async {
-    setState(() {
-      _busy = true;
-    });
-
-    try {
-      final bytes = await PdfGenerator.buildBillPdfBytes(_bill);
-      await Printing.layoutPdf(
-        onLayout: (_) async => Uint8List.fromList(bytes),
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      return Container(
+        constraints: const BoxConstraints(minHeight: 25),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-        });
-      }
     }
-  }
 
-  Future<void> _editBill() async {
-    final updated = await Navigator.push<Bill>(
-      context,
-      MaterialPageRoute(builder: (_) => NewBillScreen(bill: _bill)),
-    );
-    if (updated == null || !mounted) {
-      return;
-    }
-    setState(() {
-      _bill = updated;
-    });
-  }
+    final lines = trimmed
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final batchLine = lines.isNotEmpty ? lines[0] : '';
+    final edLine = lines.length > 1 ? lines.sublist(1).join(' ') : '';
 
-  Future<void> _deleteBill() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Delete Bill'),
-          content: Text('Delete Bill No ${_bill.billNumber}?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+    return Container(
+      constraints: const BoxConstraints(minHeight: 25),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      alignment: Alignment.centerLeft,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (batchLine.isNotEmpty)
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                batchLine,
+                maxLines: 1,
+                style: const TextStyle(
+                  color: Color(0xFF445E9A),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                  height: 1.15,
+                ),
+              ),
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Delete'),
+          if (edLine.isNotEmpty)
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                edLine,
+                maxLines: 1,
+                style: const TextStyle(
+                  color: Color(0xFF445E9A),
+                  fontSize: 9.2,
+                  fontWeight: FontWeight.w500,
+                  height: 1.15,
+                ),
+              ),
             ),
-          ],
-        );
-      },
+        ],
+      ),
     );
-
-    if (confirm != true) {
-      return;
-    }
-
-    setState(() {
-      _busy = true;
-    });
-
-    try {
-      await DatabaseHelper.instance.deleteBillAndRestoreStock(_bill);
-      if (!mounted) {
-        return;
-      }
-      Navigator.pop(context, true);
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-        });
-      }
-    }
   }
 }
 
@@ -453,38 +452,42 @@ class _SlipCell extends StatelessWidget {
   const _SlipCell(
     this.value, {
     this.header = false,
+    this.bold = false,
     this.align = TextAlign.left,
   });
 
   final String value;
   final bool header;
+  final bool bold;
   final TextAlign align;
 
   @override
   Widget build(BuildContext context) {
+    final effectiveFontSize = !header && value.length > 20
+        ? (value.length > 28 ? 8.0 : 8.8)
+        : (header ? 9.5 : 10.0);
+
     return Container(
-      height: 26,
-      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+      constraints: const BoxConstraints(minHeight: 25),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       alignment: _toAlignment(align),
       child: Text(
         value,
         textAlign: align,
+        softWrap: true,
         style: TextStyle(
-          color: _BillPreviewScreenState._inkBlue,
-          fontSize: 10,
-          fontWeight: header ? FontWeight.w700 : FontWeight.w500,
+          color: const Color(0xFF445E9A),
+          fontSize: effectiveFontSize,
+          fontWeight: (header || bold) ? FontWeight.w700 : FontWeight.w500,
+          height: 1.15,
         ),
       ),
     );
   }
 
   Alignment _toAlignment(TextAlign value) {
-    if (value == TextAlign.right) {
-      return Alignment.centerRight;
-    }
-    if (value == TextAlign.center) {
-      return Alignment.center;
-    }
+    if (value == TextAlign.right) return Alignment.centerRight;
+    if (value == TextAlign.center) return Alignment.center;
     return Alignment.centerLeft;
   }
 }
@@ -494,13 +497,13 @@ class _PreviewRow {
     this.qty = '',
     this.particulars = '',
     this.batchEd = '',
-    this.rate = '',
     this.amount = '',
+    this.isTotal = false,
   });
 
   final String qty;
   final String particulars;
   final String batchEd;
-  final String rate;
   final String amount;
+  final bool isTotal;
 }

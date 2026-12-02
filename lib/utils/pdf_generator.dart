@@ -6,20 +6,26 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/bill.dart';
+import '../models/store_info.dart';
 
 class PdfGenerator {
   static final DateFormat _displayDate = DateFormat('dd/MM/yyyy');
   static final PdfColor _inkBlue = PdfColor.fromInt(0xFF445E9A);
 
-  static Future<List<int>> buildBillPdfBytes(Bill bill) async {
+  static Future<List<int>> buildBillPdfBytes(
+    Bill bill, {
+    StoreInfo? storeInfo,
+    PdfPageFormat? pageFormat,
+  }) async {
+    final info = bill.storeInfo ?? storeInfo ?? const StoreInfo();
     final doc = pw.Document();
 
     doc.addPage(
       pw.Page(
-        pageFormat: PdfPageFormat.a5,
-        margin: const pw.EdgeInsets.all(14),
+        pageFormat: pageFormat ?? PdfPageFormat.a5,
+        margin: const pw.EdgeInsets.all(10),
         build: (context) {
-          return _slipTemplate(bill, compact: false);
+          return _slipTemplate(bill, compact: false, storeInfo: info);
         },
       ),
     );
@@ -27,8 +33,11 @@ class PdfGenerator {
     return doc.save();
   }
 
-  static Future<File> generateBillPdf(Bill bill) async {
-    final bytes = await buildBillPdfBytes(bill);
+  static Future<File> generateBillPdf(
+    Bill bill, {
+    StoreInfo? storeInfo,
+  }) async {
+    final bytes = await buildBillPdfBytes(bill, storeInfo: storeInfo);
     final dir = await _getPreferredStorageDirectory();
     final stamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
     final file = File('${dir.path}/bill_${bill.billNumber}_$stamp.pdf');
@@ -36,98 +45,13 @@ class PdfGenerator {
     return file;
   }
 
-  static Future<List<int>> buildDailySummaryPdfBytes({
-    required DateTime date,
-    required List<Bill> bills,
-    required int totalPaise,
-    DateTime? toDate,
-  }) async {
-    final doc = pw.Document();
-
-    doc.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a5,
-        margin: const pw.EdgeInsets.all(16),
-        build: (context) {
-          return [
-            pw.Text(
-              'STATE PHARMACY',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-              textAlign: pw.TextAlign.center,
-            ),
-            pw.SizedBox(height: 6),
-            pw.Text(
-              toDate == null
-                  ? 'Daily Summary - ${_displayDate.format(date)}'
-                  : 'Summary - ${_displayDate.format(date)} to ${_displayDate.format(toDate)}',
-            ),
-            pw.SizedBox(height: 8),
-            pw.Text('Total Bills: ${bills.length}'),
-            pw.Text('Total Revenue: ${_formatMoneyInr(totalPaise)}'),
-            pw.SizedBox(height: 10),
-            pw.Table(
-              border: pw.TableBorder.all(width: 0.5),
-              columnWidths: {
-                0: const pw.FlexColumnWidth(1.3),
-                1: const pw.FlexColumnWidth(2.6),
-                2: const pw.FlexColumnWidth(1.8),
-              },
-              children: [
-                pw.TableRow(
-                  children: [
-                    _cell('Bill No', isHeader: true),
-                    _cell('Name', isHeader: true),
-                    _cell('Amount', isHeader: true),
-                  ],
-                ),
-                ...bills.map(
-                  (bill) => pw.TableRow(
-                    children: [
-                      _cell(bill.billNumber),
-                      _cell(bill.patientName),
-                      _cell(
-                        _formatMoneyInr(bill.totalPaise),
-                        align: pw.TextAlign.right,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            pw.SizedBox(height: 12),
-            pw.Text('DL.No.2561 / MDU 20-21'),
-          ];
-        },
-      ),
-    );
-
-    return doc.save();
-  }
-
-  static Future<File> generateDailySummaryPdf({
-    required DateTime date,
-    required List<Bill> bills,
-    required int totalPaise,
-    DateTime? toDate,
-  }) async {
-    final bytes = await buildDailySummaryPdfBytes(
-      date: date,
-      bills: bills,
-      totalPaise: totalPaise,
-      toDate: toDate,
-    );
-
-    final dir = await _getPreferredStorageDirectory();
-    final stamp = DateFormat('yyyyMMdd').format(date);
-    final file = File('${dir.path}/daily_summary_$stamp.pdf');
-    await file.writeAsBytes(bytes, flush: true);
-    return file;
-  }
-
-  static Future<List<int>> buildNineBillsA4PdfBytes({
+  static Future<List<int>> buildSixBillsA4PdfBytes({
     required List<Bill> bills,
     required String dateLabel,
+    StoreInfo? storeInfo,
+    PdfPageFormat? pageFormat,
   }) async {
+    final info = storeInfo ?? const StoreInfo();
     final doc = pw.Document();
     final pages = <List<Bill>>[];
     const slipsPerPage = 6;
@@ -145,40 +69,41 @@ class PdfGenerator {
     for (final pageBills in pages) {
       doc.addPage(
         pw.Page(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          pageFormat: pageFormat ?? PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(8),
           build: (context) {
             return pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.stretch,
               children: [
                 pw.Text(
                   dateLabel,
-                  style: const pw.TextStyle(fontSize: 9),
+                  style: const pw.TextStyle(fontSize: 8.5),
                   textAlign: pw.TextAlign.right,
                 ),
-                pw.SizedBox(height: 6),
+                pw.SizedBox(height: 3),
                 pw.Expanded(
-                  child: pw.Table(
-                    border: pw.TableBorder.all(
-                      color: PdfColors.grey300,
-                      width: 0.5,
-                    ),
-                    columnWidths: {
-                      0: const pw.FlexColumnWidth(1),
-                      1: const pw.FlexColumnWidth(1),
-                    },
+                  child: pw.Column(
                     children: List.generate(3, (row) {
-                      return pw.TableRow(
-                        children: List.generate(2, (col) {
-                          final index = (row * 2) + col;
-                          final bill = index < pageBills.length
-                              ? pageBills[index]
-                              : null;
-                          return pw.Padding(
-                            padding: const pw.EdgeInsets.all(5),
-                            child: _slipTemplate(bill, compact: true),
-                          );
-                        }),
+                      return pw.Expanded(
+                        child: pw.Row(
+                          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                          children: List.generate(2, (col) {
+                            final index = (col * 3) + row;
+                            final bill = index < pageBills.length
+                                ? pageBills[index]
+                                : null;
+                            return pw.Expanded(
+                              child: pw.Padding(
+                                padding: const pw.EdgeInsets.all(3),
+                                child: _slipTemplate(
+                                  bill,
+                                  compact: true,
+                                  storeInfo: bill?.storeInfo ?? info,
+                                ),
+                              ),
+                            );
+                          }),
+                        ),
                       );
                     }),
                   ),
@@ -192,26 +117,32 @@ class PdfGenerator {
     return doc.save();
   }
 
-  static Future<File> generateNineBillsA4Pdf({
+  static Future<File> generateSixBillsA4Pdf({
     required List<Bill> bills,
     required String dateLabel,
+    StoreInfo? storeInfo,
   }) async {
-    final bytes = await buildNineBillsA4PdfBytes(
+    final bytes = await buildSixBillsA4PdfBytes(
       bills: bills,
       dateLabel: dateLabel,
+      storeInfo: storeInfo,
     );
     final dir = await _getPreferredStorageDirectory();
     final stamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-    final file = File('${dir.path}/nine_bills_$stamp.pdf');
+    final file = File('${dir.path}/bills_booklet_$stamp.pdf');
     await file.writeAsBytes(bytes, flush: true);
     return file;
   }
 
-  static pw.Widget _slipTemplate(Bill? bill, {required bool compact}) {
+  static pw.Widget _slipTemplate(
+    Bill? bill, {
+    required bool compact,
+    required StoreInfo storeInfo,
+  }) {
     final titleSize = compact ? 11.0 : 16.0;
     final textSize = compact ? 6.8 : 8.8;
     final headSize = compact ? 6.5 : 8.0;
-    final rowHeight = compact ? 15.0 : 21.0;
+    final rowHeight = compact ? 17.5 : 21.0;
     final details = bill;
     final itemRows = _toRows(details);
 
@@ -226,8 +157,12 @@ class PdfGenerator {
           pw.Row(
             children: [
               pw.Text(
-                'No.',
-                style: pw.TextStyle(fontSize: textSize, color: _inkBlue),
+                details == null ? 'No.' : 'No. ${details.billNumber}',
+                style: pw.TextStyle(
+                  fontSize: textSize,
+                  color: _inkBlue,
+                  fontWeight: pw.FontWeight.bold,
+                ),
               ),
               pw.Spacer(),
               pw.Text(
@@ -240,7 +175,7 @@ class PdfGenerator {
               ),
               pw.Spacer(),
               pw.Text(
-                'Ph: +91 9865605061',
+                'Ph: ${storeInfo.phone}',
                 style: pw.TextStyle(fontSize: textSize, color: _inkBlue),
               ),
             ],
@@ -252,7 +187,7 @@ class PdfGenerator {
             ),
             padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 1),
             child: pw.Text(
-              'STATE PHARMACY',
+              storeInfo.shopName,
               style: pw.TextStyle(
                 color: _inkBlue,
                 fontWeight: pw.FontWeight.bold,
@@ -263,7 +198,7 @@ class PdfGenerator {
           ),
           pw.SizedBox(height: compact ? 1.5 : 2),
           pw.Text(
-            '10, Kamarajar Bus Stand, North-West Municipal Complex, Dindigul.',
+            storeInfo.address,
             style: pw.TextStyle(fontSize: textSize - 0.2, color: _inkBlue),
             textAlign: pw.TextAlign.center,
           ),
@@ -284,34 +219,39 @@ class PdfGenerator {
             fontSize: textSize,
             headSize: headSize,
           ),
-          pw.SizedBox(height: compact ? 2 : 4),
+          pw.SizedBox(height: compact ? 4 : 6),
+          pw.Text(
+            storeInfo.dlNo,
+            style: pw.TextStyle(fontSize: textSize, color: _inkBlue),
+          ),
+          pw.SizedBox(height: compact ? 22 : 26),
           pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.end,
+            mainAxisAlignment: pw.MainAxisAlignment.start,
             children: [
-              pw.Expanded(
-                child: pw.Text(
-                  'DL.No:2561 / MDU 20-21',
-                  style: pw.TextStyle(fontSize: textSize, color: _inkBlue),
-                ),
-              ),
               pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
-                  _footerValue(
-                    'DISCOUNT',
-                    details == null ? '' : _formatMoneyInr(0),
-                    textSize,
+                  pw.Container(
+                    width: compact ? 80 : 115,
+                    decoration: pw.BoxDecoration(
+                      border: pw.Border(
+                        bottom: pw.BorderSide(color: _inkBlue, width: 0.7),
+                      ),
+                    ),
                   ),
-                  _footerValue(
-                    'TOTAL',
-                    details == null ? '' : _formatMoneyInr(details.totalPaise),
-                    textSize,
-                    bold: true,
+                  pw.SizedBox(height: 1.5),
+                  pw.Text(
+                    'Pharmacist Sign',
+                    style: pw.TextStyle(
+                      fontSize: compact ? 5.8 : 7.5,
+                      color: _inkBlue,
+                    ),
                   ),
                 ],
               ),
             ],
           ),
+          pw.Spacer(),
         ],
       ),
     );
@@ -325,12 +265,11 @@ class PdfGenerator {
   }) {
     return pw.Table(
       border: pw.TableBorder.all(color: _inkBlue, width: 0.8),
-      columnWidths: {
-        0: const pw.FlexColumnWidth(0.8),
-        1: const pw.FlexColumnWidth(2.5),
-        2: const pw.FlexColumnWidth(1.35),
-        3: const pw.FlexColumnWidth(1.05),
-        4: const pw.FlexColumnWidth(1.15),
+      columnWidths: const {
+        0: pw.FlexColumnWidth(0.55),
+        1: pw.FlexColumnWidth(3.05),
+        2: pw.FlexColumnWidth(1.45),
+        3: pw.FlexColumnWidth(1.05),
       },
       children: [
         pw.TableRow(
@@ -338,25 +277,40 @@ class PdfGenerator {
             _headCell('Qty', headSize),
             _headCell('Particulars', headSize),
             _headCell('B.N. ED', headSize),
-            _headCell('Rate', headSize),
             _headCell('Amount', headSize),
           ],
         ),
         ...rows.map(
-          (row) => pw.TableRow(
-            children: [
-              _bodyCell(row['qty']!, fontSize, rowHeight, pw.TextAlign.center),
-              _bodyCell(
-                row['particulars']!,
-                fontSize,
-                rowHeight,
-                pw.TextAlign.left,
-              ),
-              _bodyCell(row['bned']!, fontSize, rowHeight, pw.TextAlign.left),
-              _bodyCell(row['rate']!, fontSize, rowHeight, pw.TextAlign.right),
-              _bodyCell(row['amount']!, fontSize, rowHeight, pw.TextAlign.right),
-            ],
-          ),
+          (row) {
+            final isTotal = row['isTotal'] == 'true';
+            return pw.TableRow(
+              children: [
+                _bodyCell(row['qty']!, fontSize, rowHeight, pw.TextAlign.center),
+                _bodyCell(
+                  row['particulars']!,
+                  fontSize,
+                  rowHeight,
+                  pw.TextAlign.left,
+                ),
+                isTotal
+                    ? _bodyCell(
+                        row['bned']!,
+                        fontSize,
+                        rowHeight,
+                        pw.TextAlign.left,
+                        bold: true,
+                      )
+                    : _batchEdCell(row['bned']!, fontSize, rowHeight),
+                _bodyCell(
+                  row['amount']!,
+                  fontSize,
+                  rowHeight,
+                  pw.TextAlign.right,
+                  bold: isTotal,
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -428,60 +382,86 @@ class PdfGenerator {
     );
   }
 
-  static pw.Widget _bodyCell(
+  static pw.Widget _batchEdCell(
     String text,
     double size,
-    double height,
-    pw.TextAlign align,
+    double minHeight,
   ) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      return pw.Container(
+        constraints: pw.BoxConstraints(minHeight: minHeight),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+      );
+    }
+
+    final lines = trimmed
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final batchLine = lines.isNotEmpty ? lines[0] : '';
+    final edLine = lines.length > 1 ? lines.sublist(1).join(' ') : '';
+
     return pw.Container(
-      height: height,
+      constraints: pw.BoxConstraints(minHeight: minHeight),
       padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-      alignment: _textAlignToAlignment(align),
-      child: pw.Text(
-        text,
-        style: pw.TextStyle(fontSize: size, color: _inkBlue),
-        textAlign: align,
+      alignment: pw.Alignment.centerLeft,
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        mainAxisAlignment: pw.MainAxisAlignment.center,
+        mainAxisSize: pw.MainAxisSize.min,
+        children: [
+          if (batchLine.isNotEmpty)
+            pw.FittedBox(
+              fit: pw.BoxFit.scaleDown,
+              alignment: pw.Alignment.centerLeft,
+              child: pw.Text(
+                batchLine,
+                maxLines: 1,
+                style: pw.TextStyle(fontSize: size, color: _inkBlue),
+              ),
+            ),
+          if (edLine.isNotEmpty)
+            pw.FittedBox(
+              fit: pw.BoxFit.scaleDown,
+              alignment: pw.Alignment.centerLeft,
+              child: pw.Text(
+                edLine,
+                maxLines: 1,
+                style: pw.TextStyle(fontSize: size * 0.92, color: _inkBlue),
+              ),
+            ),
+        ],
       ),
     );
   }
 
-  static pw.Widget _footerValue(
-    String label,
-    String value,
-    double size, {
+  static pw.Widget _bodyCell(
+    String text,
+    double size,
+    double minHeight,
+    pw.TextAlign align, {
     bool bold = false,
   }) {
-    return pw.Row(
-      mainAxisSize: pw.MainAxisSize.min,
-      children: [
-        pw.Text(
-          '$label ',
-          style: pw.TextStyle(
-            fontSize: size,
-            color: _inkBlue,
-            fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-          ),
+    final effectiveSize = text.length > 20
+        ? (text.length > 28 ? size * 0.8 : size * 0.88)
+        : size;
+
+    return pw.Container(
+      constraints: pw.BoxConstraints(minHeight: minHeight),
+      padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+      alignment: _textAlignToAlignment(align),
+      child: pw.Text(
+        text,
+        style: pw.TextStyle(
+          fontSize: effectiveSize,
+          color: _inkBlue,
+          fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          lineSpacing: 1.1,
         ),
-        pw.Container(
-          width: 64,
-          decoration: pw.BoxDecoration(
-            border: pw.Border(
-              bottom: pw.BorderSide(color: _inkBlue, width: 0.7),
-            ),
-          ),
-          padding: const pw.EdgeInsets.only(bottom: 1),
-          alignment: pw.Alignment.centerRight,
-          child: pw.Text(
-            value,
-            style: pw.TextStyle(
-              fontSize: size,
-              color: _inkBlue,
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            ),
-          ),
-        ),
-      ],
+        textAlign: align,
+      ),
     );
   }
 
@@ -490,41 +470,26 @@ class PdfGenerator {
     if (bill != null) {
       for (final item in bill.items) {
         rows.add({
-          'qty': item.qty.toString(),
-          'particulars': _cleanMedicineName(item.name),
-          'bned': item.batchEd,
-          'rate': item.unitRatePaise <= 0 ? '' : _formatMoneyInr(item.unitRatePaise),
-          'amount': item.amountPaise <= 0
-              ? ''
-              : '${item.qty} x ${_formatMoneyInr(item.unitRatePaise)} = ${_formatMoneyInr(item.amountPaise)}',
+          'qty': item.qty <= 0 ? '' : item.qty.toString(),
+          'particulars': item.name,
+          'bned': item.displayBatchEd,
+          'amount': item.amount <= 0 ? '' : item.amount.toString(),
         });
       }
     }
 
-    const minRows = 8;
-    while (rows.length < minRows) {
-      rows.add({'qty': '', 'particulars': '', 'bned': '', 'rate': '', 'amount': ''});
+    const minMedicineRows = 7;
+    while (rows.length < minMedicineRows) {
+      rows.add({'qty': '', 'particulars': '', 'bned': '', 'amount': ''});
     }
+    rows.add({
+      'qty': '',
+      'particulars': '',
+      'bned': 'TOTAL',
+      'amount': bill == null ? '' : 'Rs. ${bill.totalAmount}',
+      'isTotal': 'true',
+    });
     return rows;
-  }
-
-  static pw.Widget _cell(
-    String value, {
-    bool isHeader = false,
-    pw.TextAlign align = pw.TextAlign.left,
-  }) {
-    return pw.Container(
-      padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-      alignment: _textAlignToAlignment(align),
-      child: pw.Text(
-        value,
-        style: pw.TextStyle(
-          fontSize: isHeader ? 8.5 : 8,
-          fontWeight: isHeader ? pw.FontWeight.bold : pw.FontWeight.normal,
-        ),
-        textAlign: align,
-      ),
-    );
   }
 
   static pw.Alignment _textAlignToAlignment(pw.TextAlign align) {
@@ -536,23 +501,6 @@ class PdfGenerator {
       default:
         return pw.Alignment.centerLeft;
     }
-  }
-
-  static String _formatMoneyInr(int paise) {
-    final rs = paise ~/ 100;
-    final p = (paise % 100).toString().padLeft(2, '0');
-    return '$rs.$p';
-  }
-
-  static String _cleanMedicineName(String value) {
-    var cleaned = value.trim();
-    cleaned = cleaned.replaceAll(RegExp(r'^\d+\s*[-.:)]\s*'), '');
-    cleaned = cleaned.replaceAll(
-      RegExp(r'\s*\(\s*id\s*[:#-]?\s*\d+\s*\)', caseSensitive: false),
-      '',
-    );
-    cleaned = cleaned.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
-    return cleaned;
   }
 
   static Future<Directory> _getPreferredStorageDirectory() async {
