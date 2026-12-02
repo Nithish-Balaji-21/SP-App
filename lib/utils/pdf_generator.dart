@@ -45,6 +45,21 @@ class PdfGenerator {
     return file;
   }
 
+  static List<Bill> orderedForBooklet(List<Bill> bills) {
+    final sorted = List<Bill>.from(bills);
+    sorted.sort((a, b) {
+      final numA = int.tryParse(a.billNumber.trim());
+      final numB = int.tryParse(b.billNumber.trim());
+      if (numA != null && numB != null && numA != numB) {
+        return numA.compareTo(numB);
+      }
+      final dateCmp = a.createdAt.compareTo(b.createdAt);
+      if (dateCmp != 0) return dateCmp;
+      return (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+    return sorted;
+  }
+
   static Future<List<int>> buildSixBillsA4PdfBytes({
     required List<Bill> bills,
     required String dateLabel,
@@ -53,14 +68,15 @@ class PdfGenerator {
   }) async {
     final info = storeInfo ?? const StoreInfo();
     final doc = pw.Document();
+    final orderedBills = orderedForBooklet(bills);
     final pages = <List<Bill>>[];
     const slipsPerPage = 6;
 
-    for (var i = 0; i < bills.length; i += slipsPerPage) {
-      final end = (i + slipsPerPage < bills.length)
+    for (var i = 0; i < orderedBills.length; i += slipsPerPage) {
+      final end = (i + slipsPerPage < orderedBills.length)
           ? i + slipsPerPage
-          : bills.length;
-      pages.add(bills.sublist(i, end));
+          : orderedBills.length;
+      pages.add(orderedBills.sublist(i, end));
     }
     if (pages.isEmpty) {
       pages.add(<Bill>[]);

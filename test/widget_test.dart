@@ -6,6 +6,7 @@ import 'package:state_pharmacy_app/models/master_data.dart';
 import 'package:state_pharmacy_app/models/store_info.dart';
 import 'package:state_pharmacy_app/screens/home_screen.dart';
 import 'package:state_pharmacy_app/screens/settings_screen.dart';
+import 'package:state_pharmacy_app/utils/pdf_generator.dart';
 import 'package:state_pharmacy_app/widgets/medicine_row_widget.dart';
 
 void main() {
@@ -93,6 +94,24 @@ void main() {
         BillItem.formatBatchEd('B12345678901234-12/28'),
         'B12345678901234\n12/28',
       );
+    });
+
+    test('Booklet PDF ordering sorts bills ascending so bill 1 is first', () {
+      final descBills = List.generate(
+        6,
+        (i) => Bill(
+          id: 6 - i,
+          billNumber: '${6 - i}',
+          patientName: 'P${6 - i}',
+          doctorName: 'Dr. A',
+          date: DateTime(2026, 12, 2),
+          items: [BillItem(qty: 1, name: 'Med', batchEd: 'B1', amount: 10)],
+          totalAmount: 10,
+          createdAt: DateTime(2026, 12, 2, 10, 6 - i),
+        ),
+      );
+      final ordered = PdfGenerator.orderedForBooklet(descBills);
+      expect(ordered.map((b) => b.billNumber).toList(), ['1', '2', '3', '4', '5', '6']);
     });
 
     test('StoreInfo serialization and default values work', () {
